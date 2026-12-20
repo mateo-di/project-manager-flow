@@ -16,6 +16,10 @@ GENERATOR_MARKER = '<meta name="generator" content="pm-flow html">'
 MAX_SOURCE_BYTES = 2 * 1024 * 1024
 MAX_TOTAL_SOURCE_BYTES = 4 * 1024 * 1024
 MAX_OUTPUT_BYTES = 6 * 1024 * 1024
+MAX_STEPS = 200
+MAX_EDGES = 400
+MAX_TRACE_ITEMS = 400
+MAX_TRACE_REFS = 1000
 SAFE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 OUTPUT_NAMES = {
     "prd": "prd.html",
@@ -61,6 +65,9 @@ ARROW_SVG = (
 )
 SOURCE_MARKER_RE = re.compile(rb'<meta name="pm-flow-source" content="([^"]*)">')
 FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+PRE_TAG_RE = re.compile(
+    r"^ {0,3}(?:<div(?:\s[^>]*)?>\s*)?<pre(?=[\s>]|$)|</pre\s*>", re.IGNORECASE
+)
 
 CSS = """
 *, *::before, *::after { box-sizing: border-box; }
@@ -258,7 +265,7 @@ def _existing_output(out_path: Path, source_name: str) -> bytes | None:
     return data
 
 
-def _atomic_write(out_path: Path, data: bytes) -> None:
+def _atomic_write(out_path: Path, data: bytes, *, replace: bool) -> None:
     fd = tmp = None
     try:
         fd, tmp = tempfile.mkstemp(prefix=".pm-html-", suffix=".tmp", dir=str(out_path.parent))
@@ -268,8 +275,16 @@ def _atomic_write(out_path: Path, data: bytes) -> None:
             handle.write(data)
             handle.flush()
             os.fsync(handle.fileno())
-        os.replace(tmp, out_path)
-        tmp = None
+        if replace:
+            os.replace(tmp, out_path)
+            tmp = None
+        else:
+            try:
+                os.link(tmp, out_path)
+            except FileExistsError:
+                raise PlanHtmlError(
+                    f"Refusing to overwrite {out_path}: destination appeared before initial publish"
+                ) from None
     except OSError as exc:
         raise PlanHtmlError(f"cannot write output {out_path}: {exc}") from None
     finally:
@@ -302,35 +317,44 @@ def _strip_html_comments(line: str, in_comment: bool) -> tuple[str, bool]:
     return "".join(kept), in_comment
 
 
+def _update_pre_state(visible: str, in_pre: bool) -> bool:
+    for tag in PRE_TAG_RE.findall(visible):
+        in_pre = "<pre" in tag.lower()
+    return in_pre
+
+
 def _extract_pm_flow(text: str) -> str | None:
-    lines = text.split("\n")
-    blocks, i, in_comment = [], 0, False
+    lines = text.removeprefix("\ufeff").split("\n")
+    blocks, i, in_comment, in_pre = [], 0, False, False
     while i < len(lines):
         line = lines[i].rstrip("\r")
-        visible, in_comment = _strip_html_comments(line, in_comment)
-        match = FENCE_RE.match(line) if visible == line else None
-        if not match:
+        visible, next_comment = _strip_html_comments(line, in_comment)
+        match = FENCE_RE.match(line) if not in_comment and not in_pre else None
+        if match:
+            fence, info = match.group(1), match.group(2).strip()
+            char, length = fence[0], len(fence)
+            is_pm_flow = match.start(1) == 0 and info.lower() == "pm-flow"
+            indent = "" if is_pm_flow else r" {0,3}"
+            closing = re.compile(rf"^{indent}{re.escape(char)}{{{length},}}[ \t]*$")
+            body, closed = [], False
             i += 1
-            continue
-        fence, info = match.group(1), match.group(2).strip()
-        char, length = fence[0], len(fence)
-        closing = re.compile(rf"^ {{0,3}}{re.escape(char)}{{{length},}}[ \t]*$")
-        is_pm_flow = info.lower() == "pm-flow"
-        body, closed = [], False
-        i += 1
-        while i < len(lines):
-            candidate = lines[i].rstrip("\r")
-            if closing.match(candidate):
-                closed = True
+            while i < len(lines):
+                candidate = lines[i].rstrip("\r")
+                if closing.match(candidate):
+                    closed = True
+                    i += 1
+                    break
+                if is_pm_flow:
+                    body.append(candidate)
                 i += 1
-                break
             if is_pm_flow:
-                body.append(candidate)
-            i += 1
-        if is_pm_flow:
-            if not closed:
-                raise PlanHtmlError("unterminated pm-flow fenced block in primary Markdown")
-            blocks.append("\n".join(body))
+                if not closed:
+                    raise PlanHtmlError("unterminated pm-flow fenced block in primary Markdown")
+                blocks.append("\n".join(body))
+            continue
+        in_comment = next_comment
+        in_pre = _update_pre_state(visible, in_pre)
+        i += 1
     if len(blocks) > 1:
         raise PlanHtmlError("multiple pm-flow blocks are not supported; keep one in the primary Markdown")
     return blocks[0] if blocks else None
@@ -380,7 +404,9 @@ def _parse_steps(raw_steps) -> list[dict]:
         return []
     if not isinstance(raw_steps, list):
         raise PlanHtmlError("pasos must be a list")
-    steps, seen = [], set()
+    if len(raw_steps) > MAX_STEPS:
+        raise PlanHtmlError(f"too many steps (pasos): limit {MAX_STEPS}")
+    steps, seen, edge_total = [], set(), 0
     for index, raw in enumerate(raw_steps, 1):
         if not isinstance(raw, dict):
             raise PlanHtmlError(f"pasos[{index}] must be an object")
@@ -395,6 +421,9 @@ def _parse_steps(raw_steps) -> list[dict]:
             raw_edges = []
         if not isinstance(raw_edges, list):
             raise PlanHtmlError(f"pasos[{sid}].aristas must be a list")
+        if edge_total + len(raw_edges) > MAX_EDGES:
+            raise PlanHtmlError(f"too many edges (aristas): limit {MAX_EDGES}")
+        edge_total += len(raw_edges)
         edges = []
         for edge_index, raw_edge in enumerate(raw_edges, 1):
             if not isinstance(raw_edge, dict):
@@ -434,13 +463,16 @@ def _parse_trace(raw) -> dict | None:
         return None
     if not isinstance(raw, dict):
         raise PlanHtmlError("trazabilidad must be an object")
-    trace = {}
+    trace, item_total, ref_total = {}, 0, 0
     for category, fields in TRACE_FIELDS.items():
         raw_items = raw.get(category, [])
         if raw_items is None:
             raw_items = []
         if not isinstance(raw_items, list):
             raise PlanHtmlError(f"trazabilidad.{category} must be a list")
+        if item_total + len(raw_items) > MAX_TRACE_ITEMS:
+            raise PlanHtmlError(f"too many trace items: limit {MAX_TRACE_ITEMS}")
+        item_total += len(raw_items)
         items, seen = [], set()
         for index, raw_item in enumerate(raw_items, 1):
             if not isinstance(raw_item, dict):
@@ -457,7 +489,11 @@ def _parse_trace(raw) -> dict | None:
                 "estado": _text_value(raw_item.get("estado"), f"trazabilidad.{category}[{tid}].estado"),
             }
             for field in fields:
-                item[field] = _text_list(raw_item.get(field), f"trazabilidad.{category}[{tid}].{field}")
+                refs = _text_list(raw_item.get(field), f"trazabilidad.{category}[{tid}].{field}")
+                ref_total += len(refs)
+                if ref_total > MAX_TRACE_REFS:
+                    raise PlanHtmlError(f"too many trace references: limit {MAX_TRACE_REFS}")
+                item[field] = refs
             items.append(item)
         trace[category] = items
     return trace
@@ -515,13 +551,36 @@ def _badge(value) -> str:
     return f'<span class="badge {cls}">{esc(label)}</span>'
 
 
+def _heading_title(line: str) -> str | None:
+    i = 0
+    while i < len(line) and i < 3 and line[i] == " ":
+        i += 1
+    if i >= len(line) or line[i] != "#":
+        return None
+    j = i + 1
+    if j < len(line) and line[j] not in " \t":
+        return None
+    content = line[j:].strip()
+    if not content:
+        return None
+    end = len(content)
+    k = end
+    while k > 0 and content[k - 1] == "#":
+        k -= 1
+    if k < end and (k == 0 or content[k - 1] in " \t"):
+        content = content[:k].rstrip()
+    return content or None
+
+
 def _page_title(source_text: str, contract: dict | None, source_path: Path) -> str:
     if contract and contract["titulo"] and contract["titulo"].strip():
         return contract["titulo"].strip()
-    for line in source_text.lstrip("\ufeff").splitlines():
-        match = re.match(r"^[ \t]{0,3}#\s+(.+?)\s*#*\s*$", line.rstrip("\r"))
-        if match:
-            return match.group(1).strip()
+    for index, line in enumerate(source_text.splitlines()):
+        if index == 0 and line.startswith("\ufeff"):
+            line = line[1:]
+        title = _heading_title(line)
+        if title:
+            return title
     return source_path.stem
 
 
@@ -879,7 +938,7 @@ def render_command(source_arg: str, includes: list[str], check: bool) -> int:
             return 0
         print(f"Stale: {out_path} does not match current Markdown {source_arg}; run {hint}")
         return 1
-    _atomic_write(out_path, rendered)
+    _atomic_write(out_path, rendered, replace=existing is not None)
     print(f"Wrote {out_path} (0600, self-contained Spanish HTML)")
     return 0
 

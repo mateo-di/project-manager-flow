@@ -1,15 +1,19 @@
 """CLI tests for `pm html`: self-contained Spanish HTML from explicit Markdown plans."""
 
 import html
+import io
 import json
 import os
 import re
 import shlex
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 PM = ROOT / "bin" / "pm"
@@ -921,6 +925,189 @@ class PlanHtmlTest(unittest.TestCase):
         self.assertIn('id="paso-titulo"', text)
         ids = re.findall(r'id="([^"]+)"', text)
         self.assertEqual(len(ids), len(set(ids)), "duplicate HTML ids in output")
+
+    def test_pm_flow_ignored_in_lists_pre_and_commented_info_fence(self):
+        approved = sample_contract()
+        approved["aprobacion"] = {"estado": "aprobado", "detalle": "Aprobación falsa anidada."}
+        example = json.dumps(approved, ensure_ascii=False, indent=2)
+        cases = {
+            "list-two-spaces": (
+                "# Documento\n\n- elemento de lista\n\n  ```pm-flow\n  "
+                + example.replace("\n", "\n  ") + "\n  ```\n\nTexto.\n"
+            ),
+            "two-space-indented": (
+                "# Documento\n\n  ```pm-flow\n  " + example.replace("\n", "\n  ") + "\n  ```\n\nTexto.\n"
+            ),
+            "pre-block": (
+                "# Documento\n\n<pre class=\"ejemplo\">\n```pm-flow\n" + example
+                + "\n```\n</pre>\n\nTexto.\n"
+            ),
+            "div-pre": (
+                "# Documento\n\n<div><pre>\n```pm-flow\n" + example
+                + "\n```\n</pre></div>\n\nTexto.\n"
+            ),
+            "div-attr-pre": (
+                "# Documento\n\n<div class=\"x\"><pre>\n```pm-flow\n" + example
+                + "\n```\n</pre></div>\n\nTexto.\n"
+            ),
+            "indented-outer-fence": (
+                "  ````markdown\n```pm-flow\n" + example + "\n```\n  ````\n"
+            ),
+            "four-backtick-comment-info": (
+                "# Documento\n\n````markdown <!-- ejemplo -->\n```pm-flow\n" + example
+                + "\n```\n````\n\nTexto.\n"
+            ),
+            "four-backtick-multiline-comment-info": (
+                "# Documento\n\n````markdown <!-- inicio\ncomentario -->\n```pm-flow\n" + example
+                + "\n```\n````\n\nTexto.\n"
+            ),
+        }
+        for name, content in cases.items():
+            with self.subTest(case=name):
+                folder = self.work / name
+                folder.mkdir()
+                (folder / "prd.md").write_text(content, encoding="utf-8")
+                p = self.run_pm("prd.md", cwd=folder)
+                self.assertEqual(0, p.returncode, p.stderr)
+                text = (folder / "prd.html").read_text(encoding="utf-8")
+                summary = re.search(r'<section id="resumen".*?</section>', text, re.DOTALL).group(0)
+                self.assertIn("Contrato pm-flow: ausente", text)
+                self.assertNotIn("Aprobado", summary)
+                self.assertNotIn("Aprobación falsa anidada.", summary)
+
+    def test_literal_pre_in_prose_does_not_hide_pm_flow_contract(self):
+        contract = sample_contract()
+        contract["titulo"] = "Plan visible tras código en línea"
+        self.write(
+            "prd.md",
+            "# Plan\n\nUsa `<pre>` como etiqueta literal.\n\n"
+            + pm_flow_markdown(contract, before="", after="\n"),
+        )
+        p = self.run_pm("prd.md")
+        self.assertEqual(0, p.returncode, p.stderr)
+        text = (self.work / "prd.html").read_text(encoding="utf-8")
+        self.assertIn("Contrato pm-flow: presente", text)
+        self.assertIn("<title>Plan visible tras código en línea</title>", text)
+
+    def test_multiline_pre_opener_hides_embedded_fake_approval(self):
+        approved = sample_contract()
+        approved["aprobacion"] = {"estado": "aprobado", "detalle": "Aprobación falsa anidada."}
+        example = json.dumps(approved, ensure_ascii=False, indent=2)
+        self.write(
+            "prd.md",
+            "# Documento\n\n<pre\nclass=\"ejemplo\">\n```pm-flow\n" + example
+            + "\n```\n</pre>\n\nTexto.\n",
+        )
+        p = self.run_pm("prd.md")
+        self.assertEqual(0, p.returncode, p.stderr)
+        text = (self.work / "prd.html").read_text(encoding="utf-8")
+        summary = re.search(r'<section id="resumen".*?</section>', text, re.DOTALL).group(0)
+        self.assertIn("Contrato pm-flow: ausente", text)
+        self.assertNotIn("Aprobado", summary)
+        self.assertNotIn("Aprobación falsa anidada.", summary)
+
+    def test_page_title_preserves_csharp_bom_and_long_line(self):
+        cases = {
+            "csharp": ("# C#\n\nTexto.\n", "C#"),
+            "csharp-closing-hashes": ("# Curso C# ###\n\nTexto.\n", "Curso C#"),
+            "csharp-single-closing": ("# C# #\n\nTexto.\n", "C#"),
+            "first-h1": ("## Intro\n# C#\n", "C#"),
+        }
+        for name, (content, expected) in cases.items():
+            with self.subTest(case=name):
+                folder = self.work / name
+                folder.mkdir()
+                (folder / "prd.md").write_text(content, encoding="utf-8")
+                p = self.run_pm("prd.md", cwd=folder)
+                self.assertEqual(0, p.returncode, p.stderr)
+                text = (folder / "prd.html").read_text(encoding="utf-8")
+                self.assertIn(f"<title>{expected}</title>", text)
+                self.assertIn(f"<h1>{expected}</h1>", text)
+
+        bom_dir = self.work / "bom"
+        bom_dir.mkdir()
+        bom_source = "\ufeff# Título con BOM\n\nTexto literal.\n"
+        (bom_dir / "prd.md").write_bytes(bom_source.encode("utf-8"))
+        p = self.run_pm("prd.md", cwd=bom_dir)
+        self.assertEqual(0, p.returncode, p.stderr)
+        text = (bom_dir / "prd.html").read_text(encoding="utf-8")
+        self.assertIn("<title>Título con BOM</title>", text)
+        self.assertIn("<h1>Título con BOM</h1>", text)
+        self.assertIn(html.escape(bom_source), text)
+        self.assertIn("\ufeff", text)
+
+        fenced = '\ufeff```pm-flow\n{"titulo":"Plan BOM"}\n```\n'
+        (bom_dir / "prd.md").write_text(fenced, encoding="utf-8")
+        self.assertEqual(0, self.run_pm("prd.md", cwd=bom_dir).returncode)
+        text = (bom_dir / "prd.html").read_text(encoding="utf-8")
+        self.assertIn("<title>Plan BOM</title>", text)
+        self.assertIn(html.escape(fenced), text)
+
+        long_dir = self.work / "long"
+        long_dir.mkdir()
+        long_source = "# " + ("a " * 5000) + "   \n\nTexto.\n"
+        (long_dir / "prd.md").write_text(long_source, encoding="utf-8")
+        p = self.run_pm("prd.md", cwd=long_dir, timeout=10)
+        self.assertEqual(0, p.returncode, p.stderr)
+        text = (long_dir / "prd.html").read_text(encoding="utf-8")
+        self.assertIn("<title>a a", text)
+
+    def test_contract_limits_fail_cleanly_and_preserve_previous_view(self):
+        source = self.write("prd.md", "# Plan\n\nVista previa válida.\n")
+        self.assertEqual(0, self.run_pm("prd.md").returncode)
+        out = self.work / "prd.html"
+        before = out.read_bytes()
+
+        steps = [{"id": f"P{i}", "titulo": "Paso"} for i in range(201)]
+        edges = [{"destino": "P2", "tipo": "normal"} for _ in range(401)]
+        trace_items = [{"id": f"R{i}", "texto": "Requisito"} for i in range(401)]
+        refs = [f"X{i}" for i in range(1001)]
+        cases = {
+            "steps": ({"pasos": steps}, ("too many", "steps", "200")),
+            "edges": (
+                {"pasos": [{"id": "P1", "titulo": "A", "aristas": edges}, {"id": "P2", "titulo": "B"}]},
+                ("too many", "edges", "400"),
+            ),
+            "trace-items": (
+                {"trazabilidad": {"requisitos": trace_items}},
+                ("too many", "trace", "400"),
+            ),
+            "trace-refs": (
+                {"trazabilidad": {"requisitos": [{"id": "R1", "texto": "A", "pruebas": refs}]}},
+                ("too many", "references", "1000"),
+            ),
+        }
+        for name, (contract, words) in cases.items():
+            with self.subTest(case=name):
+                source.write_text(pm_flow_markdown(contract), encoding="utf-8")
+                p = self.run_pm("prd.md", timeout=15)
+                self.assertNotEqual(0, p.returncode)
+                message = p.stderr.lower()
+                self.assertTrue(all(word in message for word in words), p.stderr)
+                self.assertNotIn("Traceback", p.stderr)
+                self.assertEqual(before, out.read_bytes())
+                self.assertEqual([], [f.name for f in self.work.iterdir() if f.name.startswith(".pm-html-")])
+
+    def test_initial_publish_does_not_clobber_if_destination_appears(self):
+        with patch.object(sys, "path", [str(ROOT), *sys.path]):
+            from pmflow import plan_html
+
+        self.write("prd.md", "# PRD\n\nContenido del PRD.\n")
+        proposal = self.write("proposal.md", "# Propuesta\n\nContenido de la propuesta.\n")
+        self.assertEqual(0, self.run_pm("prd.md").returncode)
+        out = self.work / "prd.html"
+        before = out.read_bytes()
+
+        # Deterministic interleaving: proposal passed the absent-output check before prd published.
+        with (
+            patch.object(plan_html, "_existing_output", return_value=None),
+            self.assertRaises(plan_html.PlanHtmlError) as captured,
+            redirect_stdout(io.StringIO()),
+        ):
+            plan_html.render_command(str(proposal), [], False)
+        self.assertIn("appeared", str(captured.exception).lower())
+        self.assertEqual(before, out.read_bytes())
+        self.assertEqual([], [f.name for f in self.work.iterdir() if f.name.startswith(".pm-html-")])
 
     def test_template_example_is_reusable_and_renders(self):
         self.assertTrue(TEMPLATE.is_file(), f"missing {TEMPLATE}")

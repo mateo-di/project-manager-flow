@@ -58,11 +58,16 @@ without `--check` to update.
   file or an include), directories, FIFOs and other special files are rejected before anything is
   written.
 - **Bounded and validated input.** Each source is capped at 2 MiB, all inputs together at 4 MiB, and
-  rendered output at 6 MiB. Malformed or deeply nested `pm-flow` JSON fails cleanly without writing or
-  replacing the HTML. A `pm-flow` block shown inside a larger Markdown code fence is ignored as an
-  example, not treated as an approval.
-- **Output beside the source, restricted and atomic.** The HTML is written atomically in the source
-  directory with owner-only permissions (`0600`). Temporary files are cleaned up.
+  rendered output at 6 MiB. A `pm-flow` contract is limited to 200 steps, 400 edges, 400 trace items and
+  1000 trace references; exceeding a limit fails cleanly before rendering, without writing or replacing
+  the HTML. Malformed or deeply nested `pm-flow` JSON fails cleanly the same way. Only a real top-level
+  `pm-flow` block supplies metadata; examples inside HTML comments (including multiline comments), nested
+  fences, indented fences, `<pre>` blocks, or a larger fence whose info line contains an HTML comment are
+  ignored, not treated as approvals.
+- **Output beside the source, restricted and atomic.** PM Flow writes and closes a temporary file,
+  then publishes it with `os.link` to avoid replacing a destination created concurrently. Updating
+  your own existing generated output uses atomic `os.replace`. Files are created with owner-only
+  permissions (`0600`) in the source directory and temporary files are always cleaned up.
 - **No unrelated or foreign output is replaced.** An existing output file is only overwritten when it
   carries both the `pm-flow html` generator marker and the same primary source name. Unrelated HTML, or
   HTML generated from another primary such as `prd.md` when running `proposal.md`, is left untouched and
@@ -88,10 +93,14 @@ pending decisions and approval status appear before the map. Status meanings sho
 
 ## Optional `pm-flow` contract
 
-The primary Markdown may contain one fenced `pm-flow` JSON block at top level. Without it, plain
-Markdown still renders: the summary, pending decisions, scope, limits, approval, flow and traceability
-sections show explicit **Pendiente** messages, and the exact escaped Markdown for each file is still
-shown. Nothing is inferred from the prose.
+The primary Markdown may contain one fenced `pm-flow` JSON block in explicit conservative syntax: the
+opening and closing fences must start at column zero at top level. Only a block meeting that syntax
+supplies metadata; indented fences (including 2-space list indentation), fences inside `<pre>` blocks,
+fences inside HTML comments (including multiline comments), nested fences, and fences whose info line
+contains an HTML comment are ignored. Without a qualifying block, plain Markdown still renders: the
+summary, pending decisions, scope, limits, approval, flow and traceability sections show explicit
+**Pendiente** messages, and the exact escaped Markdown for each file is still shown. Nothing is inferred
+from the prose.
 
 See [`templates/pm-flow-example.md`](templates/pm-flow-example.md) for a complete, copyable fictional
 example with coherent normal, blocked, parallel and recovery routes. The JSON object may declare:
