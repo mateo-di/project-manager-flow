@@ -4,7 +4,7 @@
 
 Project Manager Flow (PM Flow) connects a Git repository and its worktrees to a project folder. The Claude Code plugin tracks sessions, commits and pull requests. The `pm` CLI lets you check that record from your terminal.
 
-[Install](#install) · [First project](#first-project) · [Tasks and GitHub Projects](#tasks-and-github-projects) · [Linear](LINEAR.md) · [Privacy](#privacy-and-safety) · [Configuration](#configuration) · [Lifecycle spec](FLOW.md)
+[Install](#install) · [First project](#first-project) · [Tasks and GitHub Projects](#tasks-and-github-projects) · [Linear](LINEAR.md) · [Plan HTML](PLAN-HTML.md) · [Privacy](#privacy-and-safety) · [Configuration](#configuration) · [Lifecycle spec](FLOW.md)
 
 ## From one session to the next
 
@@ -148,6 +148,18 @@ The [task guide](TASK-TRACKING.md) uses the managed launcher `pm-scaffold.py`. S
 Install [Planning with Files (PWF)](https://github.com/OthmanAdi/planning-with-files) alongside PM Flow and run `/pm-flow:plan-pm <task>` in Claude Code. The handoff includes a digest when the current directory resolves to one project and the digest is readable.
 
 If context is unavailable or `PWF_PLAN_ROOT` is nonempty, you can continue with PWF alone. A missing or blocked PWF plugin stops the handoff. PWF selects, creates and attests its own plans. The handoff leaves session bindings and plans unchanged and saves no project link. PM Flow hooks can still observe later edits. Each plugin also works independently.
+
+### Plan documents as HTML
+
+Render a Markdown plan as a static Spanish HTML page beside the source with a manual command. Any new Claude Code, Codex, OpenCode or terminal session can run it by hand; no hook or session loads or converts plans automatically.
+
+```sh
+pm html prd.md
+pm html openspec/changes/add-export/design.md --include specs/export/spec.md
+pm html workplan.md --check
+```
+
+`prd`/`proposal` write `prd.html`, `design`/`spec`/`spec-dev` write `spec.html`, `tasks`/`workplan` write `workplan.html`, and other plans keep their stem. Includes are explicit relative paths only; traversal, parent symlinks and special files are rejected. The output is written atomically beside the source with mode `0600`, never replaces unrelated HTML or HTML generated from a different primary, and `--check` reports stale or missing pages against the current Markdown with the full `--include` recommendation without writing. The page has no JavaScript or network requests, shows the summary, pending decisions and approval before the map, renders a responsive HTML flow diagram with linked targets and labelled arrows, and reflects only author-declared statuses and direct trace links (missing information shows as pending). Review and approval remain yours. See [Plan HTML](PLAN-HTML.md) for the optional `pm-flow` block, the fictional [template example](templates/pm-flow-example.md), and private-path guidance. `pm html` reads only the explicit Markdown files you pass; it never accesses Planning with Files plans automatically, and PWF and E21 remain separate and unchanged.
 
 ## Privacy and safety
 
