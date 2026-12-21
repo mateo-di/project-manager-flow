@@ -182,6 +182,24 @@ def cmd_supersede(args) -> None:
         sys.exit(1)
 
 
+def cmd_html_sync(args) -> None:
+    from pmflow import plan_html, plan_sync
+
+    series = list(args.series) if getattr(args, "series", None) else None
+    includes = list(args.include or [])
+    try:
+        if getattr(args, "watch", False):
+            code = plan_sync.watch_command(args.directory, series, includes)
+        else:
+            code = plan_sync.sync_command(
+                args.directory, series, includes, check=bool(args.check)
+            )
+    except (plan_html.PlanHtmlError, OSError, UnicodeError, RecursionError) as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        raise SystemExit(1) from None
+    raise SystemExit(code)
+
+
 def cmd_migrate(args) -> None:
     from pmflow import migrate
 
@@ -281,16 +299,56 @@ def register(subparsers) -> None:
     _register_migrate(subparsers)
 
     p_html = subparsers.add_parser("html", help="Render a Markdown plan as self-contained Spanish HTML")
-    p_html.add_argument("source", metavar="SOURCE.md", help="Primary Markdown plan file")
+    p_html.add_argument("source", metavar="SOURCE.md", help="Primary Markdown plan file (PRD.md for --series)")
+    p_html.add_argument(
+        "--series",
+        nargs=2,
+        metavar=("SPEC.md", "WORKPLAN.md"),
+        help="Also render the Spec (design.md, spec.md, spec-dev.md or spec-<name>.md) "
+        "and workplan (tasks.md or workplan.md) as a linked three-page series",
+    )
     p_html.add_argument(
         "--include",
         action="append",
         default=[],
         metavar="RELATIVE.md",
-        help="Additional Markdown source relative to SOURCE.md (repeatable, explicit only)",
+        help="Additional Markdown source relative to SOURCE.md (repeatable, explicit only; with --series goes only to SPEC)",
     )
     p_html.add_argument("--check", action="store_true", help="Report whether the HTML output is current without writing")
     p_html.set_defaults(func=plan_html.cmd_html)
+
+    p_sync = subparsers.add_parser(
+        "html-sync",
+        help="Reconcile recognized plan Markdown files in one explicit directory to HTML",
+    )
+    p_sync.add_argument(
+        "directory", metavar="DIRECTORY", help="Explicit trusted plan directory (not recursive)"
+    )
+    p_sync.add_argument(
+        "--series",
+        nargs=3,
+        metavar=("PRD.md", "SPEC.md", "WORKPLAN.md"),
+        help="Bare filenames in DIRECTORY to link as the PRD, Spec and Workplan series",
+    )
+    p_sync.add_argument(
+        "--include",
+        action="append",
+        default=[],
+        metavar="RELATIVE.md",
+        help="Additional Markdown source relative to DIRECTORY (repeatable, series Spec page only)",
+    )
+    p_sync_mode = p_sync.add_mutually_exclusive_group()
+    p_sync_mode.add_argument(
+        "--check",
+        action="store_true",
+        help="Report missing, stale or invalid outputs without writing",
+    )
+    p_sync_mode.add_argument(
+        "--watch",
+        action="store_true",
+        help="Stay in the foreground and reconcile on source changes until Ctrl-C",
+    )
+    p_sync.set_defaults(func=cmd_html_sync)
 
     p = subparsers.add_parser("resolve", help="Show which project a directory belongs to")
     p.add_argument("cwd", nargs="?", help="Directory (default: current)")

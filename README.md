@@ -151,15 +151,20 @@ If context is unavailable or `PWF_PLAN_ROOT` is nonempty, you can continue with 
 
 ### Plan documents as HTML
 
-Render a Markdown plan as a static Spanish HTML page beside the source with a manual command. Any new Claude Code, Codex, OpenCode or terminal session can run it by hand; no hook or session loads or converts plans automatically.
+Render plans as static Spanish HTML beside the source with explicit opt-in commands. No hook, session or background service starts them automatically; `pm html-sync --watch` runs only while you leave it in the foreground.
 
 ```sh
 pm html prd.md
-pm html openspec/changes/add-export/design.md --include specs/export/spec.md
-pm html workplan.md --check
+pm html prd.md --check
+pm html PRD.md --series spec-multi-harness.md workplan.md --include specs/foo/spec.md
+pm html-sync plans/
+pm html-sync plans/ --check
+pm html-sync plans/ --watch
 ```
 
-`prd`/`proposal` write `prd.html`, `design`/`spec`/`spec-dev` write `spec.html`, `tasks`/`workplan` write `workplan.html`, and other plans keep their stem. Includes are explicit relative paths only; traversal, parent symlinks and special files are rejected. The output is written atomically beside the source with mode `0600`, never replaces unrelated HTML or HTML generated from a different primary, and `--check` reports stale or missing pages against the current Markdown with the full `--include` recommendation without writing. The page has no JavaScript or network requests, shows the summary, pending decisions and approval before the map, renders a responsive HTML flow diagram with linked targets and labelled arrows, and reflects only author-declared statuses and direct trace links (missing information shows as pending). Review and approval remain yours. See [Plan HTML](PLAN-HTML.md) for the optional `pm-flow` block, the fictional [template example](templates/pm-flow-example.md), and private-path guidance. `pm html` reads only the explicit Markdown files you pass; it never accesses Planning with Files plans automatically, and PWF and E21 remain separate and unchanged.
+`pm html-sync` reconciles only recognized immediate filenames in one trusted directory (never recursive): exactly one PRD, Spec and Workplan become a linked series, incomplete stages render standalone, and ambiguity, collisions, symlinks or foreign outputs fail closed. Both commands write atomic `0600` HTML, reject traversal and unrelated replacements, and `--check` reports missing or stale pages without writing. Only `pm html-sync` skips unchanged outputs and flags non-`0600` generated pages as stale (restoring `0600` on sync). PWF stays separate.
+
+See [Plan HTML](PLAN-HTML.md) for scope, limits, `--series` and `--include` rules, `pm-flow`, private-path guidance and the fictional [template example](templates/pm-flow-example.md).
 
 ## Privacy and safety
 
