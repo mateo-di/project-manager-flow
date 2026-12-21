@@ -151,25 +151,20 @@ If context is unavailable or `PWF_PLAN_ROOT` is nonempty, you can continue with 
 
 ### Plan documents as HTML
 
-Render a Markdown plan as a static Spanish HTML page beside the source with a manual command. Any new Claude Code, Codex, OpenCode or terminal session can run it by hand; no hook or session loads or converts plans automatically.
+Render plans as static Spanish HTML beside the source with explicit opt-in commands. No hook, session or background service starts them automatically; `pm html-sync --watch` runs only while you leave it in the foreground.
 
 ```sh
 pm html prd.md
-pm html openspec/changes/add-export/design.md --include specs/export/spec.md
-pm html PRD.md --series spec-multi-harness.md workplan.md \
-  --include specs/foo/spec.md
-pm html PRD.md --series spec-multi-harness.md workplan.md --include specs/foo/spec.md --check
+pm html prd.md --check
+pm html PRD.md --series spec-multi-harness.md workplan.md --include specs/foo/spec.md
+pm html-sync plans/
+pm html-sync plans/ --check
+pm html-sync plans/ --watch
 ```
 
-`prd`/`proposal` write `prd.html`, `design`/`spec`/`spec-dev` write `spec.html`, `tasks`/`workplan` write `workplan.html`, and other plans keep their stem (so a named `spec-multi-harness.md` writes `spec-multi-harness.html`). Includes are explicit relative paths only; traversal, parent symlinks and special files are rejected.
+`pm html-sync` reconciles only recognized immediate filenames in one trusted directory (never recursive): exactly one PRD, Spec and Workplan become a linked series, incomplete stages render standalone, and ambiguity, collisions, symlinks or foreign outputs fail closed. Both commands write atomic `0600` HTML, reject traversal and unrelated replacements, and `--check` reports missing or stale pages without writing. Only `pm html-sync` skips unchanged outputs and flags non-`0600` generated pages as stale (restoring `0600` on sync). PWF stays separate.
 
-`--series` renders all three required roles (`PRD` + `Spec` + `Workplan`) in the PRD directory as independent linked pages with numbered stages, URL-encoded sibling links, a marked current page and previous/next navigation; bare sibling names resolve relative to the primary document, and `--include` attaches extra specs only to the Spec page. It rejects wrong roles, traversal, foreign paths, duplicates, colliding outputs and symlinks, and preflights every page before writing anything.
-
-The output is written atomically beside the source with mode `0600`, never replaces unrelated HTML or HTML generated from a different primary, and `--check` reports stale or missing pages against the current Markdown with the full regeneration recommendation (including every `--include`) without writing—for a series it reports all missing/stale pages.
-
-The page has no JavaScript or network requests. It opens with a compact role-and-stage header, authored summary or bounded plain-Markdown excerpt, one collapsed contract-diagnostics panel and visible approval, followed by a responsive field-guide layout with sticky desktop sidebar, compact mobile table of contents, a connected flow diagram showing each edge's type and author-written condition with linked targets, and only author-declared statuses and direct trace links. Plain Markdown without `pm-flow` becomes a readable heading-by-heading **Lectura guiada** with outline, bounded excerpts, lists, stacked mobile tables and code—raw HTML and links stay inert/escaped—while exact escaped source remains available closed in **Fuentes**.
-
-Review and approval remain yours. See [Plan HTML](PLAN-HTML.md) for the optional `pm-flow` block, the fictional [template example](templates/pm-flow-example.md), and private-path guidance. `pm html` reads only the explicit Markdown files you pass; it never accesses Planning with Files plans automatically, and PWF and E21 remain separate and unchanged.
+See [Plan HTML](PLAN-HTML.md) for scope, limits, `--series` and `--include` rules, `pm-flow`, private-path guidance and the fictional [template example](templates/pm-flow-example.md).
 
 ## Privacy and safety
 

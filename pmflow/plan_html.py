@@ -459,7 +459,7 @@ def _read_source(source_arg: str) -> tuple[Path, str, int]:
     return source_path, _decode(raw, "SOURCE"), len(raw)
 
 
-def _resolve_include(rel: str, base_dir: Path) -> tuple[Path, str]:
+def _validate_include_arg(rel: str) -> Path:
     if not isinstance(rel, str) or not rel.strip():
         raise PlanHtmlError("--include must be a relative .md path")
     if "\x00" in rel:
@@ -471,11 +471,16 @@ def _resolve_include(rel: str, base_dir: Path) -> tuple[Path, str]:
         raise PlanHtmlError(f"--include must be a relative path inside the source directory: {rel}")
     if ".." in candidate.parts:
         raise PlanHtmlError(f"--include must not use '..' traversal: {rel}")
-    parts = candidate.parts
-    if not parts:
+    if not candidate.parts:
         raise PlanHtmlError("--include must be a relative .md path")
     if candidate.suffix.lower() != ".md":
         raise PlanHtmlError(f"--include must be a .md file: {rel}")
+    return candidate
+
+
+def _resolve_include(rel: str, base_dir: Path) -> tuple[Path, str]:
+    candidate = _validate_include_arg(rel)
+    parts = candidate.parts
     current = base_dir
     for part in parts:
         current = current / part
@@ -1166,7 +1171,7 @@ def _render_sources(sources: list[tuple[str, str]]) -> str:
         '<section id="fuentes" aria-labelledby="fuentes-titulo">'
         '<div class="reading-head"><p class="eyebrow">Fuente exacta</p>'
         '<h2 id="fuentes-titulo">Fuentes</h2></div>'
-        '<p class="hint">Solo se incluyen las fuentes indicadas explícitamente en la línea de comandos; '
+        '<p class="hint">Solo se incluyen la fuente principal y las fuentes declaradas explícitamente; '
         'cada bloque conserva el Markdown original escapado, con sus finales de línea.</p>'
         f'<ul class="source-list">{listing}</ul>{"".join(blocks)}</section>'
     )
@@ -1377,8 +1382,8 @@ def _render_page(
         f'{_render_series_path(series, role)}</header>'
     )
     footer = (
-        '<footer><p>Página generada manualmente con <code>pm html</code>. Es estática: no incluye '
-        'JavaScript ni recursos externos. No se carga automáticamente en sesiones nuevas; refleja solo '
+        '<footer><p>Página estática generada por PM Flow con <code>pm html</code> o '
+        '<code>pm html-sync</code>. No incluye JavaScript ni recursos externos; refleja solo '
         'lo declarado por el autor y no aprueba ni verifica el plan. La revisión y la aprobación quedan '
         'a cargo de la persona usuaria.</p></footer>'
     )
