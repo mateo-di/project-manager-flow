@@ -1624,6 +1624,25 @@ def _series_prepare(
     return rendered_pages
 
 
+def _series_sources_current(
+    source_arg: str, series_args: list[str], includes: list[str], pages: list[dict]
+) -> bool:
+    try:
+        fresh_pages = _series_prepare(source_arg, series_args, includes)
+    except PlanHtmlError:
+        return False
+    if len(fresh_pages) != len(pages):
+        return False
+    for page, fresh in zip(pages, fresh_pages):
+        if (
+            page["path"] != fresh["path"]
+            or page["out_path"] != fresh["out_path"]
+            or page["rendered"] != fresh["rendered"]
+        ):
+            return False
+    return True
+
+
 def _run_series(
     source_arg: str, series_args: list[str], includes: list[str], check: bool
 ) -> int:
@@ -1632,6 +1651,7 @@ def _run_series(
     if check:
         failed = False
         errors = []
+        results = []
         for page in pages:
             try:
                 existing = _existing_output(page["out_path"], page["path"].name)
@@ -1640,19 +1660,46 @@ def _run_series(
                 failed = True
                 continue
             if existing is None:
-                print(
-                    f"Missing: {page['out_path']} has not been generated from current Markdown "
-                    f"{page['arg']}; run {hint}"
-                )
+                results.append((
+                    None,
+                    (
+                        f"Missing: {page['out_path']} has not been generated from current "
+                        f"Markdown {page['arg']}; run {hint}"
+                    ),
+                ))
                 failed = True
             elif existing == page["rendered"]:
-                print(f"Current: {page['out_path']} matches current Markdown {page['arg']}")
+                results.append((page, ""))
+            else:
+                results.append((
+                    None,
+                    (
+                        f"Stale: {page['out_path']} does not match current Markdown "
+                        f"{page['arg']}; run {hint}"
+                    ),
+                ))
+                failed = True
+        if not failed and not _series_sources_current(
+            source_arg, series_args, includes, pages
+        ):
+            failed = True
+            results = [
+                (
+                    None,
+                    (
+                        f"Stale: {page['out_path']} does not match current Markdown "
+                        f"{page['arg']}; run {hint}"
+                    ),
+                )
+                for page in pages
+            ]
+        for page, message in results:
+            if page is None:
+                print(message)
             else:
                 print(
-                    f"Stale: {page['out_path']} does not match current Markdown "
-                    f"{page['arg']}; run {hint}"
+                    f"Current: {page['out_path']} matches current Markdown {page['arg']}"
                 )
-                failed = True
         for error in errors:
             print(f"ERROR: {error}", file=sys.stderr)
         return 1 if failed else 0
@@ -1674,6 +1721,29 @@ def _run_series(
         )
         print(f"Wrote {page['out_path']} (0600, self-contained Spanish HTML)")
     return 0
+
+
+def _standalone_inputs_current(
+    source_arg: str,
+    source_path: Path,
+    source_text: str,
+    includes: list[str],
+    include_sources: list[tuple[str, str]],
+) -> bool:
+    try:
+        fresh_path, fresh_text, _ = _read_source(source_arg)
+        if fresh_path != source_path or fresh_text != source_text:
+            return False
+        if len(include_sources) != len(includes):
+            return False
+        for rel, (label, text) in zip(includes, include_sources):
+            include_path, fresh_label = _resolve_include(rel, source_path.parent)
+            raw = _read_regular(include_path, f"--include {fresh_label}", MAX_SOURCE_BYTES)
+            if fresh_label != label or _decode(raw, f"--include {fresh_label}") != text:
+                return False
+        return True
+    except PlanHtmlError:
+        return False
 
 
 def render_command(
@@ -1699,7 +1769,9 @@ def render_command(
         if existing is None:
             print(f"Missing: {out_path} has not been generated from current Markdown {source_arg}; run {hint}")
             return 1
-        if existing == rendered:
+        if existing == rendered and _standalone_inputs_current(
+            source_arg, source_path, source_text, includes, sources[1:]
+        ):
             print(f"Current: {out_path} matches current Markdown {source_arg}")
             return 0
         print(f"Stale: {out_path} does not match current Markdown {source_arg}; run {hint}")

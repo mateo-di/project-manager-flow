@@ -39,6 +39,7 @@ LINK_RE = re.compile(r"\[([^\]]+)\]\(([^)\n]+)\)")
 BOLD_STAR_RE = re.compile(r"\*\*(?=\S)(.+?)(?<=\S)\*\*")
 BOLD_UNDER_RE = re.compile(r"(?<!\w)__(?=\S)(.+?)(?<=\S)__(?!\w)")
 EM_STAR_RE = re.compile(r"(?<!\*)\*(?=\S)([^*\n]+?)(?<=\S)\*(?!\*)")
+EM_UNDER_RE = re.compile(r"(?<!\w)_(?=\S)([^_\n]+?)(?<=\S)_(?!\w)")
 STRIKE_RE = re.compile(r"~~(?=\S)(.+?)(?<=\S)~~")
 
 
@@ -100,8 +101,6 @@ def _inline(text: str) -> str:
 def _plain_text(text: str) -> str:
     if len(text) > MAX_PLAIN_CHARS:
         text = text[:MAX_PLAIN_CHARS]
-    plain = re.sub(r"!\[([^\]]*)\]\([^)]*\)", r"\1", text)
-    plain = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", plain)
     code_spans: list[str] = []
 
     def keep_code(match: re.Match) -> str:
@@ -112,10 +111,13 @@ def _plain_text(text: str) -> str:
         index = int(match.group(1))
         return code_spans[index] if index < len(code_spans) else match.group(0)
 
-    plain = CODE_TOKEN_RE.sub(keep_code, plain)
+    plain = CODE_TOKEN_RE.sub(keep_code, text)
+    plain = re.sub(r"!\[([^\]]*)\]\([^)]*\)", r"\1", plain)
+    plain = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", plain)
     plain = BOLD_STAR_RE.sub(r"\1", plain)
     plain = BOLD_UNDER_RE.sub(r"\1", plain)
     plain = EM_STAR_RE.sub(r"\1", plain)
+    plain = EM_UNDER_RE.sub(r"\1", plain)
     plain = STRIKE_RE.sub(r"\1", plain)
     plain = CODE_TOKEN_NUM_RE.sub(restore_code, plain)
     return re.sub(r"\s+", " ", plain).strip()

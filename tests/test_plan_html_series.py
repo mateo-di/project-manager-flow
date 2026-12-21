@@ -1,18 +1,22 @@
 """Regression tests for the guided three-page HTML series and plain Markdown reading view."""
 
 import html
+import io
 import json
 import os
 import re
 import shlex
 import stat
 import subprocess
+import sys
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
+from unittest.mock import patch
 from urllib.parse import quote
 
-from tests.test_plan_html import PM, sample_contract
+from tests.test_plan_html import PM, ROOT, sample_contract
 
 
 class PlanHtmlGuideTest(unittest.TestCase):
@@ -301,6 +305,143 @@ class PlanHtmlGuideTest(unittest.TestCase):
         self.assertFalse((self.work / "prd.html").exists())
         self.assertEqual(before["spec.html"], (self.work / "spec.html").read_bytes())
         self.assertEqual(before["workplan.html"], (self.work / "workplan.html").read_bytes())
+
+    def test_check_rejects_source_or_include_saved_during_comparison_standalone(self):
+        with patch.object(sys, "path", [str(ROOT), *sys.path]):
+            from pmflow import plan_html
+
+        for kind in ("source", "include"):
+            with self.subTest(kind=kind):
+                folder = self.work / f"standalone-{kind}"
+                folder.mkdir()
+                source = folder / "plan.md"
+                include = folder / "extra.md"
+                source.write_text("# Plan\n\nVersión inicial.\n", encoding="utf-8")
+                include.write_text("# Extra\n\nIncluida inicial.\n", encoding="utf-8")
+                made = self.run_pm(str(source), "--include", "extra.md")
+                self.assertEqual(0, made.returncode, made.stderr)
+                out = folder / "plan.html"
+                before = out.read_bytes()
+                real_existing = plan_html._existing_output
+                changed = {"done": False}
+
+                def existing_then_save(
+                    out_path, source_name, folder=folder, kind=kind,
+                    real_existing=real_existing, changed=changed,
+                ):
+                    data = real_existing(out_path, source_name)
+                    if not changed["done"]:
+                        changed["done"] = True
+                        target = folder / ("plan.md" if kind == "source" else "extra.md")
+                        temp = folder / ".editor-save.tmp"
+                        temp.write_text(
+                            "# Plan\n\nVersión guardada por editor.\n" if kind == "source"
+                            else "# Extra\n\nIncluida guardada por editor.\n",
+                            encoding="utf-8",
+                        )
+                        os.replace(temp, target)
+                    return data
+
+                output = io.StringIO()
+                with redirect_stdout(output), patch.object(
+                    plan_html, "_existing_output", side_effect=existing_then_save
+                ):
+                    code = plan_html.render_command(str(source), ["extra.md"], True)
+                self.assertEqual(1, code)
+                self.assertNotIn("Current:", output.getvalue())
+                self.assertIn("Stale:", output.getvalue())
+                self.assertEqual(before, out.read_bytes())
+
+    def test_check_rejects_source_or_include_saved_during_comparison_series(self):
+        with patch.object(sys, "path", [str(ROOT), *sys.path]):
+            from pmflow import plan_html
+
+        for kind in ("source", "include"):
+            with self.subTest(kind=kind):
+                folder = self.work / f"series-{kind}"
+                folder.mkdir()
+                (folder / "PRD.md").write_text("# PRD\n\nTexto inicial.\n", encoding="utf-8")
+                (folder / "design.md").write_text("# Spec\n\nTexto inicial.\n", encoding="utf-8")
+                (folder / "tasks.md").write_text("# Workplan\n\nTexto inicial.\n", encoding="utf-8")
+                (folder / "extra").mkdir()
+                (folder / "extra" / "spec.md").write_text(
+                    "# Incluida\n\nTexto inicial.\n", encoding="utf-8"
+                )
+                made = self.run_pm(
+                    str(folder / "PRD.md"), "--series", "design.md", "tasks.md",
+                    "--include", "extra/spec.md",
+                )
+                self.assertEqual(0, made.returncode, made.stderr)
+                outs = {
+                    name: (folder / name).read_bytes()
+                    for name in ("prd.html", "spec.html", "workplan.html")
+                }
+                real_existing = plan_html._existing_output
+                calls = {"count": 0}
+
+                def existing_then_save(
+                    out_path, source_name, folder=folder, kind=kind,
+                    real_existing=real_existing, calls=calls,
+                ):
+                    data = real_existing(out_path, source_name)
+                    calls["count"] += 1
+                    if calls["count"] == 3:
+                        target = folder / ("design.md" if kind == "source" else "extra/spec.md")
+                        temp = folder / ".editor-save.tmp"
+                        temp.write_text(
+                            "# Spec\n\nGuardada por editor.\n" if kind == "source"
+                            else "# Incluida\n\nGuardada por editor.\n",
+                            encoding="utf-8",
+                        )
+                        os.replace(temp, target)
+                    return data
+
+                output = io.StringIO()
+                with redirect_stdout(output), patch.object(
+                    plan_html, "_existing_output", side_effect=existing_then_save
+                ):
+                    code = plan_html.render_command(
+                        str(folder / "PRD.md"), ["extra/spec.md"], True,
+                        series=["design.md", "tasks.md"],
+                    )
+                self.assertEqual(1, code)
+                self.assertNotIn("Current:", output.getvalue())
+                self.assertIn("Stale:", output.getvalue())
+                for name, data in outs.items():
+                    self.assertEqual(data, (folder / name).read_bytes())
+
+    def test_check_revalidates_only_explicit_sources_not_directory(self):
+        with patch.object(sys, "path", [str(ROOT), *sys.path]):
+            from pmflow import plan_html
+
+        folder = self.work / "explicit-only"
+        folder.mkdir()
+        (folder / "PRD.md").write_text("# PRD\n\nTexto inicial.\n", encoding="utf-8")
+        (folder / "design.md").write_text("# Spec\n\nTexto inicial.\n", encoding="utf-8")
+        (folder / "tasks.md").write_text("# Workplan\n\nTexto inicial.\n", encoding="utf-8")
+        made = self.run_pm(str(folder / "PRD.md"), "--series", "design.md", "tasks.md")
+        self.assertEqual(0, made.returncode, made.stderr)
+        real_existing = plan_html._existing_output
+        calls = {"count": 0}
+
+        def existing_then_add_unrelated(out_path, source_name):
+            data = real_existing(out_path, source_name)
+            calls["count"] += 1
+            if calls["count"] == 1:
+                (folder / "spec-extra.md").write_text(
+                    "# Extra\n\nNo explícita.\n", encoding="utf-8"
+                )
+            return data
+
+        output = io.StringIO()
+        with redirect_stdout(output), patch.object(
+            plan_html, "_existing_output", side_effect=existing_then_add_unrelated
+        ):
+            code = plan_html.render_command(
+                str(folder / "PRD.md"), [], True, series=["design.md", "tasks.md"]
+            )
+        self.assertEqual(0, code)
+        self.assertEqual(3, output.getvalue().count("Current:"))
 
     # ── Series validation, safety and preflight ──────────────────────────────
 
@@ -627,6 +768,39 @@ class PlanHtmlGuideTest(unittest.TestCase):
         self.assertIn('<details class="diagnostics">', summary)
         self.assertIn("Contrato pm-flow: presente", summary)
         self.assertIn("Versión: 0.3", summary)
+
+    def test_plain_text_protects_code_before_links_and_underscore_emphasis(self):
+        with patch.object(sys, "path", [str(ROOT), *sys.path]):
+            from pmflow import plan_markdown
+
+        lead = plan_markdown.extract_lead(
+            "# Plan\n\nIntro\n\n## _Resumen_\n\nUsar `handlers[key](arg)`.\n"
+        )
+        self.assertEqual("Usar handlers[key](arg).", lead)
+        self.assertEqual(
+            "Usar handlers[key](arg) y retry_count.",
+            plan_markdown._plain_text("Usar `handlers[key](arg)` y retry_count."),
+        )
+        self.assertEqual("Resumen", plan_markdown._plain_text("_Resumen_"))
+        self.assertEqual("Examples", plan_markdown._plain_text("_Examples_"))
+        self.assertEqual("retry_count", plan_markdown._plain_text("retry_count"))
+        self.assertEqual("foo_bar_baz", plan_markdown._plain_text("foo_bar_baz"))
+        self.assertEqual("_Resumen_", plan_markdown._plain_text("`_Resumen_`"))
+        self.assertEqual(
+            "enlace y a[b](c)",
+            plan_markdown._plain_text("[enlace](https://ejemplo.test) y `a[b](c)`"),
+        )
+        self.assertEqual(
+            "Texto real.",
+            plan_markdown.extract_lead(
+                "# Plan\n\n## _Examples_\n\nNo debe ser extracto.\n\n## Contexto\n\nTexto real.\n"
+            ),
+        )
+        reading = plan_markdown.render_markdown_reading(
+            "# Plan\n\n## _Examples_\n\nNo va.\n\n## Contexto\n\nSí va.\n"
+        )
+        self.assertNotIn("_Examples_", reading["outline"])
+        self.assertIn("Contexto", reading["outline"])
 
     def test_markdown_table_mobile_stack_and_work_bounds(self):
         wide_row = "| " + " | ".join(["x"] * 600) + " |"
