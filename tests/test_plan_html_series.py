@@ -377,7 +377,13 @@ class PlanHtmlGuideTest(unittest.TestCase):
                     for name in ("prd.html", "spec.html", "workplan.html")
                 }
                 real_existing = plan_html._existing_output
+                real_render = plan_html._bounded_render_page
                 calls = {"count": 0}
+                renders = {"count": 0}
+
+                def counting_render(*args, real_render=real_render, renders=renders, **kwargs):
+                    renders["count"] += 1
+                    return real_render(*args, **kwargs)
 
                 def existing_then_save(
                     out_path, source_name, folder=folder, kind=kind,
@@ -397,14 +403,21 @@ class PlanHtmlGuideTest(unittest.TestCase):
                     return data
 
                 output = io.StringIO()
-                with redirect_stdout(output), patch.object(
-                    plan_html, "_existing_output", side_effect=existing_then_save
+                with (
+                    redirect_stdout(output),
+                    patch.object(
+                        plan_html, "_existing_output", side_effect=existing_then_save
+                    ),
+                    patch.object(
+                        plan_html, "_bounded_render_page", side_effect=counting_render
+                    ),
                 ):
                     code = plan_html.render_command(
                         str(folder / "PRD.md"), ["extra/spec.md"], True,
                         series=["design.md", "tasks.md"],
                     )
                 self.assertEqual(1, code)
+                self.assertEqual(3, renders["count"])
                 self.assertNotIn("Current:", output.getvalue())
                 self.assertIn("Stale:", output.getvalue())
                 for name, data in outs.items():
@@ -789,6 +802,18 @@ class PlanHtmlGuideTest(unittest.TestCase):
         self.assertEqual(
             "enlace y a[b](c)",
             plan_markdown._plain_text("[enlace](https://ejemplo.test) y `a[b](c)`"),
+        )
+        self.assertEqual(
+            "_private and public_",
+            plan_markdown._plain_text("[_private](a) and [public_](b)"),
+        )
+        self.assertEqual(
+            "Build",
+            plan_markdown._plain_text("[![Build](badge.svg)](https://example.test)"),
+        )
+        self.assertEqual(
+            "Resumen",
+            plan_markdown._plain_text("[_Resumen_](https://ejemplo.test)"),
         )
         self.assertEqual(
             "Texto real.",

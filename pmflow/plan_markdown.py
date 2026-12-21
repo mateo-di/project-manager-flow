@@ -35,6 +35,7 @@ PREFERRED_LEAD_RE = re.compile(
 )
 CODE_TOKEN_RE = re.compile(r"(`+)(.+?)\1", re.DOTALL)
 CODE_TOKEN_NUM_RE = re.compile(r"\x00(\d+)\x00")
+LINK_TOKEN_NUM_RE = re.compile(r"\x00l(\d+)\x00")
 LINK_RE = re.compile(r"\[([^\]]+)\]\(([^)\n]+)\)")
 BOLD_STAR_RE = re.compile(r"\*\*(?=\S)(.+?)(?<=\S)\*\*")
 BOLD_UNDER_RE = re.compile(r"(?<!\w)__(?=\S)(.+?)(?<=\S)__(?!\w)")
@@ -98,10 +99,20 @@ def _inline(text: str) -> str:
     return plain
 
 
+def _strip_emphasis(text: str) -> str:
+    text = BOLD_STAR_RE.sub(r"\1", text)
+    text = BOLD_UNDER_RE.sub(r"\1", text)
+    text = EM_STAR_RE.sub(r"\1", text)
+    text = EM_UNDER_RE.sub(r"\1", text)
+    text = STRIKE_RE.sub(r"\1", text)
+    return text
+
+
 def _plain_text(text: str) -> str:
     if len(text) > MAX_PLAIN_CHARS:
         text = text[:MAX_PLAIN_CHARS]
     code_spans: list[str] = []
+    link_spans: list[str] = []
 
     def keep_code(match: re.Match) -> str:
         code_spans.append(match.group(2))
@@ -111,14 +122,21 @@ def _plain_text(text: str) -> str:
         index = int(match.group(1))
         return code_spans[index] if index < len(code_spans) else match.group(0)
 
+    def keep_link(match: re.Match) -> str:
+        link_spans.append(match.group(1))
+        return f"\x00l{len(link_spans) - 1}\x00"
+
+    def restore_link(match: re.Match) -> str:
+        index = int(match.group(1))
+        if index >= len(link_spans):
+            return match.group(0)
+        return _strip_emphasis(link_spans[index])
+
     plain = CODE_TOKEN_RE.sub(keep_code, text)
     plain = re.sub(r"!\[([^\]]*)\]\([^)]*\)", r"\1", plain)
-    plain = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", plain)
-    plain = BOLD_STAR_RE.sub(r"\1", plain)
-    plain = BOLD_UNDER_RE.sub(r"\1", plain)
-    plain = EM_STAR_RE.sub(r"\1", plain)
-    plain = EM_UNDER_RE.sub(r"\1", plain)
-    plain = STRIKE_RE.sub(r"\1", plain)
+    plain = re.sub(r"\[([^\]]+)\]\([^)]*\)", keep_link, plain)
+    plain = _strip_emphasis(plain)
+    plain = LINK_TOKEN_NUM_RE.sub(restore_link, plain)
     plain = CODE_TOKEN_NUM_RE.sub(restore_code, plain)
     return re.sub(r"\s+", " ", plain).strip()
 

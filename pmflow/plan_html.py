@@ -1613,9 +1613,10 @@ def _series_prepare(
     rendered_pages = []
     for page in outputs:
         role_key = page["role_key"]
+        page["sources"] = source_map[role_key]
         page["rendered"] = _bounded_render_page(
             page["path"],
-            source_map[role_key],
+            page["sources"],
             contract_map[role_key],
             series=series_ctx,
             role_key=role_key,
@@ -1624,20 +1625,15 @@ def _series_prepare(
     return rendered_pages
 
 
-def _series_sources_current(
-    source_arg: str, series_args: list[str], includes: list[str], pages: list[dict]
-) -> bool:
-    try:
-        fresh_pages = _series_prepare(source_arg, series_args, includes)
-    except PlanHtmlError:
-        return False
-    if len(fresh_pages) != len(pages):
-        return False
-    for page, fresh in zip(pages, fresh_pages):
-        if (
-            page["path"] != fresh["path"]
-            or page["out_path"] != fresh["out_path"]
-            or page["rendered"] != fresh["rendered"]
+def _series_sources_current(includes: list[str], pages: list[dict]) -> bool:
+    for page in pages:
+        page_includes = includes if page["role_key"] == "spec" else []
+        if not _standalone_inputs_current(
+            str(page["path"]),
+            page["path"],
+            page["text"],
+            page_includes,
+            page["sources"][1:],
         ):
             return False
     return True
@@ -1651,7 +1647,7 @@ def _run_series(
     if check:
         failed = False
         errors = []
-        results = []
+        pending = []
         for page in pages:
             try:
                 existing = _existing_output(page["out_path"], page["path"].name)
@@ -1660,45 +1656,30 @@ def _run_series(
                 failed = True
                 continue
             if existing is None:
-                results.append((
-                    None,
-                    (
-                        f"Missing: {page['out_path']} has not been generated from current "
-                        f"Markdown {page['arg']}; run {hint}"
-                    ),
-                ))
+                pending.append(("Missing", page))
                 failed = True
             elif existing == page["rendered"]:
-                results.append((page, ""))
+                pending.append(("Current", page))
             else:
-                results.append((
-                    None,
-                    (
-                        f"Stale: {page['out_path']} does not match current Markdown "
-                        f"{page['arg']}; run {hint}"
-                    ),
-                ))
+                pending.append(("Stale", page))
                 failed = True
-        if not failed and not _series_sources_current(
-            source_arg, series_args, includes, pages
-        ):
+        if not failed and not _series_sources_current(includes, pages):
             failed = True
-            results = [
-                (
-                    None,
-                    (
-                        f"Stale: {page['out_path']} does not match current Markdown "
-                        f"{page['arg']}; run {hint}"
-                    ),
+            pending = [("Stale", page) for page in pages]
+        for status, page in pending:
+            if status == "Missing":
+                print(
+                    f"Missing: {page['out_path']} has not been generated from current "
+                    f"Markdown {page['arg']}; run {hint}"
                 )
-                for page in pages
-            ]
-        for page, message in results:
-            if page is None:
-                print(message)
-            else:
+            elif status == "Current":
                 print(
                     f"Current: {page['out_path']} matches current Markdown {page['arg']}"
+                )
+            else:
+                print(
+                    f"Stale: {page['out_path']} does not match current Markdown "
+                    f"{page['arg']}; run {hint}"
                 )
         for error in errors:
             print(f"ERROR: {error}", file=sys.stderr)
