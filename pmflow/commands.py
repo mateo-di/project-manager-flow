@@ -281,13 +281,20 @@ def register(subparsers) -> None:
     _register_migrate(subparsers)
 
     p_html = subparsers.add_parser("html", help="Render a Markdown plan as self-contained Spanish HTML")
-    p_html.add_argument("source", metavar="SOURCE.md", help="Primary Markdown plan file")
+    p_html.add_argument("source", metavar="SOURCE.md", help="Primary Markdown plan file (PRD.md for --series)")
+    p_html.add_argument(
+        "--series",
+        nargs=2,
+        metavar=("SPEC.md", "WORKPLAN.md"),
+        help="Also render the Spec (design.md, spec.md, spec-dev.md or spec-<name>.md) "
+        "and workplan (tasks.md or workplan.md) as a linked three-page series",
+    )
     p_html.add_argument(
         "--include",
         action="append",
         default=[],
         metavar="RELATIVE.md",
-        help="Additional Markdown source relative to SOURCE.md (repeatable, explicit only)",
+        help="Additional Markdown source relative to SOURCE.md (repeatable, explicit only; with --series goes only to SPEC)",
     )
     p_html.add_argument("--check", action="store_true", help="Report whether the HTML output is current without writing")
     p_html.set_defaults(func=plan_html.cmd_html)

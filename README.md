@@ -156,10 +156,20 @@ Render a Markdown plan as a static Spanish HTML page beside the source with a ma
 ```sh
 pm html prd.md
 pm html openspec/changes/add-export/design.md --include specs/export/spec.md
-pm html workplan.md --check
+pm html PRD.md --series spec-multi-harness.md workplan.md \
+  --include specs/foo/spec.md
+pm html PRD.md --series spec-multi-harness.md workplan.md --include specs/foo/spec.md --check
 ```
 
-`prd`/`proposal` write `prd.html`, `design`/`spec`/`spec-dev` write `spec.html`, `tasks`/`workplan` write `workplan.html`, and other plans keep their stem. Includes are explicit relative paths only; traversal, parent symlinks and special files are rejected. The output is written atomically beside the source with mode `0600`, never replaces unrelated HTML or HTML generated from a different primary, and `--check` reports stale or missing pages against the current Markdown with the full `--include` recommendation without writing. The page has no JavaScript or network requests, shows the summary, pending decisions and approval before the map, renders a responsive HTML flow diagram with linked targets and labelled arrows, and reflects only author-declared statuses and direct trace links (missing information shows as pending). Review and approval remain yours. See [Plan HTML](PLAN-HTML.md) for the optional `pm-flow` block, the fictional [template example](templates/pm-flow-example.md), and private-path guidance. `pm html` reads only the explicit Markdown files you pass; it never accesses Planning with Files plans automatically, and PWF and E21 remain separate and unchanged.
+`prd`/`proposal` write `prd.html`, `design`/`spec`/`spec-dev` write `spec.html`, `tasks`/`workplan` write `workplan.html`, and other plans keep their stem (so a named `spec-multi-harness.md` writes `spec-multi-harness.html`). Includes are explicit relative paths only; traversal, parent symlinks and special files are rejected.
+
+`--series` renders all three required roles (`PRD` + `Spec` + `Workplan`) in the PRD directory as independent linked pages with numbered stages, URL-encoded sibling links, a marked current page and previous/next navigation; bare sibling names resolve relative to the primary document, and `--include` attaches extra specs only to the Spec page. It rejects wrong roles, traversal, foreign paths, duplicates, colliding outputs and symlinks, and preflights every page before writing anything.
+
+The output is written atomically beside the source with mode `0600`, never replaces unrelated HTML or HTML generated from a different primary, and `--check` reports stale or missing pages against the current Markdown with the full regeneration recommendation (including every `--include`) without writing—for a series it reports all missing/stale pages.
+
+The page has no JavaScript or network requests. It opens with a compact role-and-stage header, authored summary or bounded plain-Markdown excerpt, one collapsed contract-diagnostics panel and visible approval, followed by a responsive field-guide layout with sticky desktop sidebar, compact mobile table of contents, a connected flow diagram showing each edge's type and author-written condition with linked targets, and only author-declared statuses and direct trace links. Plain Markdown without `pm-flow` becomes a readable heading-by-heading **Lectura guiada** with outline, bounded excerpts, lists, stacked mobile tables and code—raw HTML and links stay inert/escaped—while exact escaped source remains available closed in **Fuentes**.
+
+Review and approval remain yours. See [Plan HTML](PLAN-HTML.md) for the optional `pm-flow` block, the fictional [template example](templates/pm-flow-example.md), and private-path guidance. `pm html` reads only the explicit Markdown files you pass; it never accesses Planning with Files plans automatically, and PWF and E21 remain separate and unchanged.
 
 ## Privacy and safety
 

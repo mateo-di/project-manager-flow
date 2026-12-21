@@ -25,9 +25,9 @@ grants approval to execute, publish or deploy.
    Start the fence in column one, outside lists, examples and HTML blocks.
    Follow `PLAN-HTML.md` and `templates/pm-flow-example.md` in the distribution.
    Derive the summary, scope, limits, revision, actual approval state and open
-   decisions (`decisiones_pendientes`) from the sources. Without this block the
-   page shows the original text with pending fields. Included files supply
-   exact text only.
+   decisions (`decisiones_pendientes`) from the sources. Without this block,
+   readers can explore the Markdown by section. Flag missing decisions, flow
+   and evidence; never turn the order of headings into a dependency graph.
    Preserve approved text, read-only files and required document schemas.
    If the primary cannot change and a separate summary is allowed, put the
    block in a distinct sibling such as `prd-summary.md` and include the original
@@ -39,6 +39,11 @@ grants approval to execute, publish or deploy.
    a normal path and an exception with a concrete example: what waits, what
    can continue and how work resumes. Link each scenario directly to its own
    tasks and tests in `trazabilidad`. Leave gaps visible.
+5. For a set of plans, tell one story across all three pages. Start with the
+   person's goal in the PRD, follow the same case through the Spec, then show
+   who delivers it and how to test it in the Workplan. Keep shared IDs stable.
+   Give each page its own question, concrete example and diagram. Explain the
+   condition on each arrow so the reader can choose a branch from the map.
 
 | Document | Show | Output |
 | --- | --- | --- |
@@ -53,9 +58,21 @@ Use regular UTF-8 `.md` files. Check the destination before writing: multiple
 primary names can map to one page. Keep each view beside its source and private
 (`0600`); never overwrite a different document's view.
 
-Run each command separately. For a single document, use `pm html plan.md`
-then `pm html plan.md --check`. For a multi-file spec, list each relevant
-file explicitly relative to the main document, in the same order both times:
+When the PRD, Spec and Workplan are in scope, generate **three linked pages**
+and check the whole set, even after a change to just one document. Select the
+three sibling files explicitly. For example:
+
+```sh
+pm html PRD.md --series spec.md workplan.md
+pm html PRD.md --series spec.md workplan.md --check
+```
+
+For OpenSpec, use `proposal.md --series design.md tasks.md` and repeat
+`--include specs/export/spec.md` for each relevant Spec input on both commands.
+Includes supplement the Spec; they do not create separate pages. If a required
+source is missing, report it. Never fill the gap by duplicating another stage.
+For a standalone plan, use `pm html plan.md` then `pm html plan.md --check`.
+For a standalone multi-file Spec:
 
 ```sh
 pm html design.md --include specs/export/spec.md --include specs/audit/spec.md
@@ -71,7 +88,8 @@ Regenerate after any source changes, including changes to an included spec.
 - Have an independent reviewer follow a normal path and a blocked path.
   Test keyboard navigation, expanded examples, links back to the map and exact
   source on desktop and at 390 px. Check for clipping and horizontal scrolling.
-- Check that the generated file is still owner-only before sharing its path.
-  Return the local path or verified private link, the source revision and
+- Follow the next and previous links and verify the current stage on each page.
+  Confirm every output is owner-only. Return a private link or local path for
+  each page in reading order, the source revision and
   checks performed. If generation, verification or review is incomplete, give
   the current Markdown and name the gap. Never present a stale view as ready.
