@@ -1,5 +1,6 @@
 """CLI tests for `pm html-sync`: explicit-directory reconcile and foreground watch."""
 
+import html
 import os
 import re
 import signal
@@ -39,17 +40,22 @@ class PlanHtmlSyncTest(unittest.TestCase):
                 except subprocess.TimeoutExpired:
                     pass
 
-    def run_pm(self, *args, timeout=25):
-        env = {"HOME": str(self.home), "PATH": os.environ["PATH"]}
+    def _run_cli(self, command, args, timeout):
         return subprocess.run(
-            [str(PM), "html-sync", *[str(a) for a in args]],
+            [str(PM), command, *[str(a) for a in args]],
             capture_output=True,
             text=True,
             check=False,
             cwd=self.work,
-            env=env,
+            env={"HOME": str(self.home), "PATH": os.environ["PATH"]},
             timeout=timeout,
         )
+
+    def run_pm(self, *args, timeout=25):
+        return self._run_cli("html-sync", args, timeout)
+
+    def run_html(self, *args, timeout=25):
+        return self._run_cli("html", args, timeout)
 
     def write(self, relative, content):
         path = self.plans / relative
@@ -395,8 +401,8 @@ class PlanHtmlSyncTest(unittest.TestCase):
         self.write("prd.md", "# PRD\n\nVersion 1.\n")
         real_write = plan_html._atomic_write
 
-        def write_then_edit_source(path, data, *, replace):
-            real_write(path, data, replace=replace)
+        def write_then_edit_source(path, data, **kwargs):
+            real_write(path, data, **kwargs)
             (self.plans / "prd.md").write_text(
                 "# PRD\n\nVersion 2 concurrent.\n", encoding="utf-8"
             )
@@ -409,8 +415,8 @@ class PlanHtmlSyncTest(unittest.TestCase):
 
         self.write("prd.md", "# PRD\n\nVersion 3.\n")
 
-        def write_then_replace_output(path, data, *, replace):
-            real_write(path, data, replace=replace)
+        def write_then_replace_output(path, data, **kwargs):
+            real_write(path, data, **kwargs)
             path.write_text("<html>reemplazado</html>\n", encoding="utf-8")
 
         with redirect_stdout(StringIO()), patch.object(
@@ -441,6 +447,195 @@ class PlanHtmlSyncTest(unittest.TestCase):
             code = plan_sync._watch(str(empty), None, [])
         self.assertEqual(0, code)
         self.assertEqual(2, len(calls))
+
+    def test_relative_tilde_named_paths_stay_local_for_sync_and_series(self):
+        local_sync = self.work / "~" / "plans"
+        local_sync.mkdir(parents=True)
+        home_sync = self.home / "plans"
+        home_sync.mkdir(parents=True)
+        (local_sync / "prd.md").write_text("# Local\n\nContenido local.\n", encoding="utf-8")
+        home_prd = home_sync / "prd.md"
+        home_prd.write_text("# HOME\n\nNo debe usarse.\n", encoding="utf-8")
+        p = self.run_pm("./~/plans")
+        self.assertEqual(0, p.returncode, p.stderr)
+        self.assertIn("Contenido local.", (local_sync / "prd.html").read_text(encoding="utf-8"))
+        self.assertFalse((home_sync / "prd.html").exists())
+        self.assertEqual(["prd.md"], sorted(path.name for path in home_sync.iterdir()))
+        self.assertIn("No debe usarse.", home_prd.read_text(encoding="utf-8"))
+
+        local_series = self.work / "~" / "series"
+        local_series.mkdir(parents=True)
+        (local_series / "PRD.md").write_text("# PRD local\n\nLocal PRD.\n", encoding="utf-8")
+        (local_series / "design.md").write_text("# Spec local\n\nLocal Spec.\n", encoding="utf-8")
+        (local_series / "tasks.md").write_text("# Plan local\n\nLocal Plan.\n", encoding="utf-8")
+        home_series = self.home / "series"
+        home_series.mkdir(parents=True)
+        for name in ("PRD.md", "design.md", "tasks.md"):
+            (home_series / name).write_text(f"# HOME {name}\n\nAjeno.\n", encoding="utf-8")
+        series = self.run_html("./~/series/PRD.md", "--series", "design.md", "tasks.md")
+        self.assertEqual(0, series.returncode, series.stderr)
+        self.assertIn("Local PRD.", (local_series / "prd.html").read_text(encoding="utf-8"))
+        self.assertIn("Local Spec.", (local_series / "spec.html").read_text(encoding="utf-8"))
+        self.assertIn("Local Plan.", (local_series / "workplan.html").read_text(encoding="utf-8"))
+        self.assertEqual(
+            ["PRD.md", "design.md", "tasks.md"],
+            sorted(path.name for path in home_series.iterdir()),
+        )
+
+        leading = self.run_html("~/series/PRD.md", "--series", "design.md", "tasks.md")
+        self.assertEqual(1, leading.returncode)
+        self.assertIn("PRD directory", leading.stderr)
+        self.assertEqual(
+            ["PRD.md", "design.md", "tasks.md"],
+            sorted(path.name for path in home_series.iterdir()),
+        )
+
+    def test_atomic_write_rechecks_ownership_and_version_before_publish(self):
+        from unittest.mock import patch
+
+        from pmflow import plan_html, plan_sync
+
+        real_fsync = os.fsync
+
+        def prepare_dir(name):
+            folder = self.work / name
+            folder.mkdir()
+            (folder / "prd.md").write_text("# PRD\n\nVersion 1.\n", encoding="utf-8")
+            self.assertEqual(0, self.run_pm(folder).returncode)
+            old = (folder / "prd.html").read_bytes()
+            (folder / "prd.md").write_text("# PRD\n\nVersion 2.\n", encoding="utf-8")
+            return folder, folder / "prd.html", old
+
+        for label, replacement in (
+            ("foreign", lambda path, old: path.write_text("<html>ajeno</html>\n", encoding="utf-8")),
+            ("version", lambda path, old: path.write_bytes(old + b" ")),
+        ):
+            with self.subTest(case=label):
+                folder, out, old = prepare_dir(f"sync-{label}")
+                replaced = {"done": False}
+
+                def fsync_then_replace(fd, out=out, old=old, replacement=replacement, replaced=replaced):
+                    real_fsync(fd)
+                    if not replaced["done"]:
+                        replaced["done"] = True
+                        replacement(out, old)
+
+                with redirect_stdout(StringIO()), patch.object(
+                    plan_sync.ph.os, "fsync", side_effect=fsync_then_replace
+                ), self.assertRaises(plan_html.PlanHtmlError) as captured:
+                    plan_sync.sync_command(str(folder), None, [], check=False)
+                self.assertIn("overwrite", str(captured.exception).lower())
+                self.assertNotEqual((out.read_bytes()), old)
+                self.assertEqual([], list(folder.glob(".pm-html-*")))
+
+        manual = self.work / "manual"
+        manual.mkdir()
+        (manual / "prd.md").write_text("# PRD\n\nVersion 1.\n", encoding="utf-8")
+        self.assertEqual(0, self.run_html(str(manual / "prd.md")).returncode)
+        manual_out = manual / "prd.html"
+        (manual / "prd.md").write_text("# PRD\n\nVersion 2.\n", encoding="utf-8")
+
+        def foreign_after_fsync(fd):
+            real_fsync(fd)
+            manual_out.write_text("<html>ajeno manual</html>\n", encoding="utf-8")
+
+        with redirect_stdout(StringIO()), patch.object(
+            plan_html.os, "fsync", side_effect=foreign_after_fsync
+        ), self.assertRaises(plan_html.PlanHtmlError) as captured:
+            plan_html.render_command(str(manual / "prd.md"), [], False)
+        self.assertIn("overwrite", str(captured.exception).lower())
+        self.assertEqual("<html>ajeno manual</html>\n", manual_out.read_text(encoding="utf-8"))
+        self.assertEqual([], list(manual.glob(".pm-html-*")))
+
+        series = self.work / "series-manual"
+        series.mkdir()
+        (series / "PRD.md").write_text("# PRD\n\nVersion 1.\n", encoding="utf-8")
+        (series / "design.md").write_text("# Spec\n\nSpec.\n", encoding="utf-8")
+        (series / "tasks.md").write_text("# Plan\n\nPlan.\n", encoding="utf-8")
+        self.assertEqual(
+            0,
+            self.run_html(str(series / "PRD.md"), "--series", "design.md", "tasks.md").returncode,
+        )
+        series_out = series / "prd.html"
+        (series / "PRD.md").write_text("# PRD\n\nVersion 2.\n", encoding="utf-8")
+
+        def series_foreign_after_fsync(fd):
+            real_fsync(fd)
+            series_out.write_text("<html>ajeno series</html>\n", encoding="utf-8")
+
+        with redirect_stdout(StringIO()), patch.object(
+            plan_html.os, "fsync", side_effect=series_foreign_after_fsync
+        ), self.assertRaises(plan_html.PlanHtmlError) as captured:
+            plan_html.render_command(
+                str(series / "PRD.md"), [], False, series=["design.md", "tasks.md"]
+            )
+        self.assertIn("overwrite", str(captured.exception).lower())
+        self.assertEqual("<html>ajeno series</html>\n", series_out.read_text(encoding="utf-8"))
+        self.assertEqual([], list(series.glob(".pm-html-*")))
+
+    def test_check_and_no_write_sync_detect_atomic_save_after_render(self):
+        from unittest.mock import patch
+
+        from pmflow import plan_html, plan_sync
+
+        self.write("prd.md", "# PRD\n\nVersion 1.\n")
+        self.assertEqual(0, self.run_pm(self.plans).returncode)
+        out = self.plans / "prd.html"
+        expected = out.read_bytes()
+        real_prepare = plan_sync._prepare_pages
+
+        def prepare_then_atomic_save(dir_path, series_names, includes):
+            pages = real_prepare(dir_path, series_names, includes)
+            temp = self.plans / ".prd.tmp"
+            temp.write_text("# PRD\n\nVersion 2 atómica.\n", encoding="utf-8")
+            os.replace(temp, self.plans / "prd.md")
+            return pages
+
+        with redirect_stdout(StringIO()), patch.object(
+            plan_sync, "_prepare_pages", side_effect=prepare_then_atomic_save
+        ), self.assertRaises(plan_html.PlanHtmlError) as captured:
+            plan_sync.sync_command(str(self.plans), None, [], check=True)
+        self.assertIn("during check", str(captured.exception))
+        self.assertEqual(expected, out.read_bytes())
+
+        self.write("prd.md", "# PRD\n\nVersion 1.\n")
+        output = StringIO()
+        with redirect_stdout(output), patch.object(
+            plan_sync, "_prepare_pages", side_effect=prepare_then_atomic_save
+        ), self.assertRaises(plan_html.PlanHtmlError) as captured:
+            plan_sync.sync_command(str(self.plans), None, [], check=False)
+        self.assertIn("during sync", str(captured.exception))
+        self.assertNotIn("Current", output.getvalue())
+        self.assertEqual(expected, out.read_bytes())
+
+    def test_sync_excerpt_and_labels_preserve_identifiers_operators_and_literals(self):
+        self.write(
+            "prd.md",
+            "# Plan fiel\n\n"
+            "Reintentar si retry_count >= 3 en C# con * y ~; "
+            "usar `retry_count` y **negrita**.\n\n"
+            "## Detalle\n\n"
+            "| retry_count >= 3 | C# | * | ~ |\n"
+            "| --- | --- | --- | --- |\n"
+            "| a | b | c | d |\n",
+        )
+        self.assertEqual(0, self.run_pm(self.plans).returncode)
+        text = self.read("prd.html")
+        match = re.search(r'<p class="lead-text">(.*?)</p>', text, re.DOTALL)
+        self.assertIsNotNone(match)
+        lead = html.unescape(match.group(1))
+        self.assertIn("retry_count >= 3", lead)
+        self.assertNotIn("retrycount", lead)
+        self.assertIn("C#", lead)
+        self.assertIn("*", lead)
+        self.assertIn("~", lead)
+        self.assertIn("negrita", lead)
+        self.assertNotIn("**", lead)
+        self.assertNotIn("`", lead)
+        self.assertIn('data-label="retry_count &gt;= 3"', text)
+        self.assertIn('data-label="C#"', text)
+        self.assertIn('data-label="*"', text)
+        self.assertIn('data-label="~"', text)
 
     # ── Includes and safety ──────────────────────────────────────────────────
 
@@ -747,16 +942,17 @@ class PlanHtmlSyncTest(unittest.TestCase):
                 )
             return planned
 
-        with redirect_stdout(StringIO()), patch.object(
+        with redirect_stdout(StringIO()), redirect_stderr(StringIO()), patch.object(
             plan_sync, "_preflight_existing", side_effect=preflight_then_edit
         ):
-            ok, snapshot = plan_sync._run_watch_pass(str(self.plans), None, [])
-        self.assertTrue(ok)
+            ok, result = plan_sync._run_watch_pass(str(self.plans), None, [])
+        self.assertFalse(ok)
+        self.assertIs(result, plan_sync._RETRY)
         self.assertIn("Version 1.", out.read_text(encoding="utf-8"))
         current = plan_sync._watch_state(self.plans, None, [])
-        self.assertNotEqual(snapshot, current)
+        self.assertNotEqual(result, current)
         with redirect_stdout(StringIO()):
-            plan_sync._watch_step(str(self.plans), None, [], snapshot)
+            plan_sync._watch_step(str(self.plans), None, [], current)
         self.assertIn("Version 2 guardado concurrente.", out.read_text(encoding="utf-8"))
 
         # Ordinary error: correction injected before the error reaches _watch_step.
@@ -789,6 +985,25 @@ class PlanHtmlSyncTest(unittest.TestCase):
             plan_sync._watch_step(str(self.plans), None, [], current)
         self.assertIn("Version 3 corregida.", out.read_text(encoding="utf-8"))
         self.assertEqual(0, self.run_pm(self.plans, "--check").returncode)
+
+    def test_watch_overflow_state_stays_bounded_and_recovers(self):
+        for index in range(65):
+            self.write(f"spec-{index:02d}.md", "# S\n")
+        proc, out_path, err_path = self.start_watch(self.plans)
+        self.wait_for(
+            lambda: "too many recognized" in err_path.read_text(encoding="utf-8"),
+            "overflow error",
+        )
+        self.assertEqual([], list(self.plans.glob("*.html")))
+        self.assertIsNone(proc.poll())
+        (self.plans / "spec-00.md").unlink()
+        self.wait_for(
+            lambda: (self.plans / "spec-01.html").is_file()
+            and len(list(self.plans.glob("*.html"))) == 64,
+            "recovery from overflow",
+        )
+        self.assertFalse((self.plans / "spec-00.html").exists())
+        self.stop_watch(proc, out_path, err_path)
 
     def test_watch_does_not_follow_replaced_symlink_directory_and_recovers(self):
         self.write("prd.md", "# PRD\n\nOriginal.\n")

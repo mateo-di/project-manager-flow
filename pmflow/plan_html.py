@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import html
 import json
 import os
@@ -436,12 +437,17 @@ def _reject_path_symlinks(path: Path, label: str, shown: str) -> None:
             raise PlanHtmlError(f"{label} path contains a symlink: {shown}")
 
 
+def _normalize_path(arg: str) -> Path:
+    path = Path(os.path.expanduser(arg))
+    return path if path.is_absolute() else Path.cwd() / path
+
+
 def _read_source(source_arg: str) -> tuple[Path, str, int]:
     if not source_arg:
         raise PlanHtmlError("SOURCE.md is required")
     if "\x00" in source_arg:
         raise PlanHtmlError("SOURCE path contains a NUL byte")
-    source_path = Path(os.path.expanduser(source_arg))
+    source_path = _normalize_path(source_arg)
     _reject_path_symlinks(source_path, "SOURCE", source_arg)
     try:
         info = os.lstat(source_path)
@@ -533,7 +539,36 @@ def _existing_output(out_path: Path, source_name: str) -> bytes | None:
     return data
 
 
-def _atomic_write(out_path: Path, data: bytes, *, replace: bool) -> None:
+def _digest(data: bytes) -> bytes:
+    return hashlib.sha256(data).digest()
+
+
+def _verify_publish_target(
+    out_path: Path, source_name: str | None, expected_digest: bytes | None
+) -> None:
+    if not source_name or expected_digest is None:
+        raise PlanHtmlError(
+            f"Refusing to overwrite {out_path}: expected output version is required"
+        )
+    current = _existing_output(out_path, source_name)
+    if current is None:
+        raise PlanHtmlError(
+            f"Refusing to overwrite {out_path}: destination disappeared before publish"
+        )
+    if _digest(current) != expected_digest:
+        raise PlanHtmlError(
+            f"Refusing to overwrite {out_path}: output changed before publish"
+        )
+
+
+def _atomic_write(
+    out_path: Path,
+    data: bytes,
+    *,
+    replace: bool,
+    source_name: str | None = None,
+    expected_digest: bytes | None = None,
+) -> None:
     fd = tmp = None
     try:
         fd, tmp = tempfile.mkstemp(prefix=".pm-html-", suffix=".tmp", dir=str(out_path.parent))
@@ -544,6 +579,7 @@ def _atomic_write(out_path: Path, data: bytes, *, replace: bool) -> None:
             handle.flush()
             os.fsync(handle.fileno())
         if replace:
+            _verify_publish_target(out_path, source_name, expected_digest)
             os.replace(tmp, out_path)
             tmp = None
         else:
@@ -1464,6 +1500,8 @@ def _resolve_series_arg(arg: str, role_key: str, base_dir: Path | None) -> Path:
         base_abs = os.path.abspath(os.fspath(base_dir))
         if candidate_dir != base_abs:
             raise PlanHtmlError(f"{label} must be in the same directory as the PRD: {arg}")
+    if not candidate.is_absolute():
+        candidate = Path.cwd() / candidate
     if _role_key_from_name(candidate.name) != role_key:
         raise PlanHtmlError(f"{label} must be {ROLE_HINTS[role_key]}: {arg}")
     return candidate
@@ -1620,12 +1658,19 @@ def _run_series(
         return 1 if failed else 0
     existing_map = {}
     for page in pages:
-        existing_map[page["role_key"]] = _existing_output(
-            page["out_path"], page["path"].name
+        existing = _existing_output(page["out_path"], page["path"].name)
+        existing_map[page["role_key"]] = (
+            existing is not None,
+            _digest(existing) if existing is not None else None,
         )
     for page in pages:
+        replace, expected_digest = existing_map[page["role_key"]]
         _atomic_write(
-            page["out_path"], page["rendered"], replace=existing_map[page["role_key"]] is not None
+            page["out_path"],
+            page["rendered"],
+            replace=replace,
+            source_name=page["path"].name,
+            expected_digest=expected_digest,
         )
         print(f"Wrote {page['out_path']} (0600, self-contained Spanish HTML)")
     return 0
@@ -1659,7 +1704,13 @@ def render_command(
             return 0
         print(f"Stale: {out_path} does not match current Markdown {source_arg}; run {hint}")
         return 1
-    _atomic_write(out_path, rendered, replace=existing is not None)
+    _atomic_write(
+        out_path,
+        rendered,
+        replace=existing is not None,
+        source_name=source_path.name,
+        expected_digest=_digest(existing) if existing is not None else None,
+    )
     print(f"Wrote {out_path} (0600, self-contained Spanish HTML)")
     return 0
 

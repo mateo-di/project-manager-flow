@@ -129,7 +129,9 @@ ignores `README.md` and unrelated Markdown:
   explicit includes. All recognized Markdown plus includes together may total at most 4 MiB, and the
   rendered pages together at most 16 MiB. Recognized counts, per-file sizes and aggregate input sizes
   are rejected during preflight before rendering or writing; rendered output stops at the aggregate
-  cap. Old outputs are read and compared one at a time rather than retained together.
+  cap. Old outputs are read and compared one at a time rather than retained together. Watch state
+  scans the directory as a stream, stops at an overflow marker above 64 recognized files without
+  retaining extra signatures, and recovers when the recognized set shrinks back within the cap.
 - **Check, private mode and unchanged sync.** `--check` reports every missing, stale or invalid page
   without writing and exits `0` only when all recognized outputs exist, match fresh renders, are valid
   and have private mode `0600`; otherwise it exits `1`. A matching `0644` HTML is reported as stale.
@@ -141,15 +143,26 @@ ignores `README.md` and unrelated Markdown:
   replacement fails the pass with a clear retry error instead of reporting success. An invalid entry
   or setup error (ambiguous set, collision, symlink, traversal, foreign output, malformed contract or
   missing include) can abort `--check` with a clear error before individual missing/stale reports are
-  printed; it still never writes.
+  printed; it still never writes. `--check` and a sync pass with no writes compare directory
+  signatures from before the attempt and at conclusion, so an atomic save after rendering but before
+  comparing fails with a retry error instead of reporting a stale success.
+- **Trusted directory and concurrency limit.** `pm html-sync DIRECTORY` and `pm html` are for one
+  explicit trusted directory, not an adversarially shared one. Preflight ownership and version checks
+  are repeated after the temporary file is written and fsynced, immediately before `os.replace`
+  (`os.link` keeps creation no-clobber), but a narrow TOCTOU race remains in that last POSIX call and
+  between validation and reads/listings. Concurrent edits during a pass are detected as drift, not
+  prevented by locks; the watcher retries them, while single passes and `--check` fail with a retry
+  error. Input paths are expanded once and made absolute without following symlinks, so a literal
+  relative `./~/plans` stays under the current directory instead of re-expanding to `$HOME/plans`;
+  leading-`~` rules for `--series` are unchanged.
 - **Foreground watch.** `--watch` (mutually exclusive with `--check`) prints a startup line, makes one
   initial pass, then polls about twice a second for creations, edits and atomic replacements of the
   recognized directory files, their generated outputs and explicit includes. The directory path is
   revalidated as a real directory before every listing, so a directory replaced by a symlink is never
   followed. Unchanged polls do no renders or writes. Errors are printed to stderr without exiting the
-  watcher, drift failures are retried, and the next corrected change recovers automatically. Ctrl-C
-  stops it cleanly. It uses no background threads, installs nothing and starts no service; pages are
-  updated only while you keep the command running.
+  watcher, drift failures are retried, stable errors are not retried in a loop, and the next corrected
+  change recovers automatically. Ctrl-C stops it cleanly. It uses no background threads, installs
+  nothing and starts no service; pages are updated only while you keep the command running.
 
 ## Reading interface
 

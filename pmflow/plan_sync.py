@@ -42,7 +42,7 @@ def _resolved_directory(directory_arg: str) -> Path:
         raise ph.PlanHtmlError("DIRECTORY is required")
     if "\x00" in directory_arg:
         raise ph.PlanHtmlError("DIRECTORY path contains a NUL byte")
-    path = Path(os.path.expanduser(directory_arg))
+    path = ph._normalize_path(directory_arg)
     ph._reject_path_symlinks(path, "DIRECTORY", directory_arg)
     try:
         info = os.lstat(path)
@@ -248,14 +248,20 @@ def _output_mode(out_path: Path) -> int:
     return stat.S_IMODE(info.st_mode)
 
 
-def _preflight_existing(pages: list[dict]) -> list[tuple[dict, int | None, bool]]:
+def _preflight_existing(pages: list[dict]) -> list[tuple[dict, int | None, bool, bytes | None]]:
     planned = []
     for page in pages:
         existing = ph._existing_output(page["out_path"], page["path"].name)
         if existing is None:
-            planned.append((page, None, False))
+            planned.append((page, None, False, None))
         else:
-            planned.append((page, _output_mode(page["out_path"]), existing == page["rendered"]))
+            planned.append((
+                page,
+                _output_mode(page["out_path"]),
+                existing == page["rendered"],
+                ph._digest(existing),
+            ))
+        del existing
     return planned
 
 
@@ -296,17 +302,21 @@ def _sync_hint(directory_arg, series_names, includes) -> str:
 
 def _reconcile(directory_arg: str, series_names, includes, *, check: bool, capture=False):
     dir_path = _resolved_directory(directory_arg)
-    start_snapshot = _watch_state(dir_path, series_names, includes) if capture else None
+    start_state = _watch_state(dir_path, series_names, includes)
     pages = _prepare_pages(dir_path, series_names, includes)
     if not pages:
+        if _watch_state(dir_path, series_names, includes) != start_state:
+            raise _DriftError("plan directory changed during sync; retry")
         _say(f"Nothing to sync in {directory_arg}")
-        return (0, start_snapshot) if capture else 0
+        return (0, start_state) if capture else 0
 
     planned = _preflight_existing(pages)
     hint = _sync_hint(directory_arg, series_names, includes)
     if check:
+        if _watch_state(dir_path, series_names, includes) != start_state:
+            raise _DriftError("plan directory changed during check; retry")
         failed = False
-        for page, mode, matches in planned:
+        for page, mode, matches, _digest in planned:
             label = page["path"].name
             if mode is None:
                 message = (
@@ -330,20 +340,39 @@ def _reconcile(directory_arg: str, series_names, includes, *, check: bool, captu
         code = 1 if failed else 0
         return (code, None) if capture else code
 
+    needs_write = [
+        item for item in planned if not (item[1] == 0o600 and item[2])
+    ]
+    if not needs_write:
+        if _watch_state(dir_path, series_names, includes) != start_state:
+            raise _DriftError("plan files changed during sync; retry")
+        for page, _mode, _matches, _digest in planned:
+            _say(
+                f"Current: {page['out_path']} matches current Markdown "
+                f"{page['path'].name}"
+            )
+        return (0, start_state) if capture else 0
+
     wrote = False
-    for page, mode, matches in planned:
+    for page, mode, matches, digest in planned:
         label = page["path"].name
         if mode == 0o600 and matches:
             _say(f"Current: {page['out_path']} matches current Markdown {label}")
             continue
-        ph._atomic_write(page["out_path"], page["rendered"], replace=mode is not None)
+        ph._atomic_write(
+            page["out_path"],
+            page["rendered"],
+            replace=mode is not None,
+            source_name=page["path"].name,
+            expected_digest=digest,
+        )
         wrote = True
         _say(f"Wrote {page['out_path']} (0600, self-contained Spanish HTML)")
     if wrote:
         snapshot = _watch_state(dir_path, series_names, includes) if capture else None
         _verify_outputs(directory_arg, series_names, includes, pages)
         return (0, snapshot) if capture else 0
-    return (0, start_snapshot) if capture else 0
+    return (0, start_state) if capture else 0
 
 
 def _lstat_sig(path: Path):
@@ -392,24 +421,31 @@ def _watch_state(dir_path: Path, series_names, includes):
         dir_path = _resolved_directory(os.fspath(dir_path))
         info = os.lstat(dir_path)
         dir_id = (stat.S_IFMT(info.st_mode), info.st_dev, info.st_ino)
-        names = sorted(os.listdir(dir_path))
+        watched = set()
+        overflow = False
+        with os.scandir(dir_path) as entries:
+            for entry in entries:
+                if _classify_name(entry.name) is None:
+                    continue
+                if len(watched) >= MAX_RECOGNIZED_FILES:
+                    overflow = True
+                    break
+                watched.add(entry.name)
     except (ph.PlanHtmlError, OSError) as exc:
         return ("dir-error", str(exc))
-    watched, outputs = set(), set()
-    for name in names:
-        if _classify_name(name) is not None:
-            watched.add(name)
-            outputs.add(ph._output_name(Path(name)))
+    if overflow:
+        return ("overflow", dir_id)
     if series_names is not None:
         for name in series_names:
             watched.add(name)
-            outputs.add(ph._output_name(Path(name)))
+    watched_sorted = sorted(watched)
+    outputs = sorted({ph._output_name(Path(name)) for name in watched_sorted})
     return (
         "ok",
         dir_id,
-        tuple((name, _lstat_sig(dir_path / name)) for name in sorted(watched)),
+        tuple((name, _lstat_sig(dir_path / name)) for name in watched_sorted),
         tuple((rel, _include_sig(dir_path, rel)) for rel in includes),
-        tuple((name, _lstat_sig(dir_path / name)) for name in sorted(outputs)),
+        tuple((name, _lstat_sig(dir_path / name)) for name in outputs),
     )
 
 
