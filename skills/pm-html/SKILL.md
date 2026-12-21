@@ -1,6 +1,6 @@
 ---
 name: pm-html
-description: Use for a written plan, PRD, Spec-Dev, OpenSpec design or workplan when the user requests HTML or has chosen HTML summaries as a standing preference. Produce and verify a private interactive view from Markdown with PM Flow. Includes “resumen HTML”, “plan en HTML” and “vista del PRD”. Skip chat-only outlines and requests for Markdown alone.
+description: Use when creating, revising or delivering a written plan, PRD, Spec-Dev, OpenSpec proposal/design/tasks or workplan if HTML is requested or is the user's standing preference. Regenerate and verify private HTML on every edit, including “actualizá la spec” and “vista del PRD”. Skip chat-only outlines and explicit Markdown-only requests.
 ---
 
 # Present a plan with PM Flow
@@ -18,7 +18,9 @@ grants approval to execute, publish or deploy.
 2. Locate the trusted PM Flow distribution containing this skill. Use its
    `bin/pm` (under `CLAUDE_PLUGIN_ROOT` in the Claude plugin) or a verified
    PM Flow installation. In the examples below, substitute the absolute path
-   to that executable for `pm` if needed. Check `pm html --help` first.
+   to that executable for `pm` if needed. Check `pm html --help` first. If
+   `--series` is unavailable, report the version gap and preserve any linked
+   pages until a compatible renderer is available.
 3. When authorized to create or edit the primary Markdown, write or refresh
    one top-level `pm-flow` JSON fence. A request to render an existing file
    leaves it unchanged. Use its existing block or the separate summary below.
@@ -79,6 +81,21 @@ pm html design.md --include specs/export/spec.md --include specs/audit/spec.md
 pm html design.md --include specs/export/spec.md --include specs/audit/spec.md --check
 ```
 
+For automatic updates during editing, first confirm that **all** recognized
+plans in the same trusted directory are in scope. Check `pm html-sync --help`
+and the filename list in `PLAN-HTML.md`. Even with `--series`, this command
+also renders other recognized plans in that directory. Keep the same series
+and explicit includes throughout. For example:
+
+```sh
+pm html-sync plans/ --series PRD.md spec-export.md workplan.md --watch
+```
+
+This watches one directory in the foreground. Stop your watcher with Ctrl-C
+after editing, then run the same command with `--check` instead of `--watch`.
+If only selected sources are authorized, use `pm html` as shown above.
+
+Refresh the authored summary, examples and arrows when their meaning changes.
 Regenerate after any source changes, including changes to an included spec.
 `--check` compares the page with a fresh render. Review the content separately:
 
@@ -90,6 +107,6 @@ Regenerate after any source changes, including changes to an included spec.
   source on desktop and at 390 px. Check for clipping and horizontal scrolling.
 - Follow the next and previous links and verify the current stage on each page.
   Confirm every output is owner-only. Return a private link or local path for
-  each page in reading order, the source revision and
+  each Markdown file and its HTML in reading order, the source revision and
   checks performed. If generation, verification or review is incomplete, give
   the current Markdown and name the gap. Never present a stale view as ready.
