@@ -275,10 +275,22 @@ def _register_migrate(subparsers) -> None:
 
 
 def register(subparsers) -> None:
-    from pmflow import task_cli
+    from pmflow import plan_html, task_cli
 
     task_cli.register(subparsers)
     _register_migrate(subparsers)
+
+    p_html = subparsers.add_parser("html", help="Render a Markdown plan as self-contained Spanish HTML")
+    p_html.add_argument("source", metavar="SOURCE.md", help="Primary Markdown plan file")
+    p_html.add_argument(
+        "--include",
+        action="append",
+        default=[],
+        metavar="RELATIVE.md",
+        help="Additional Markdown source relative to SOURCE.md (repeatable, explicit only)",
+    )
+    p_html.add_argument("--check", action="store_true", help="Report whether the HTML output is current without writing")
+    p_html.set_defaults(func=plan_html.cmd_html)
 
     p = subparsers.add_parser("resolve", help="Show which project a directory belongs to")
     p.add_argument("cwd", nargs="?", help="Directory (default: current)")
